@@ -1,0 +1,112 @@
+clear; clc;
+
+% 1. 加载数据
+inputFile = 'CA3_platform_rates';
+load(fullfile('E:\QF Data\32 CA1 data\2 platform & trajectory ANOVA\1 firing rate\CA3\', inputFile));
+
+% 2. 初始化结果存储
+n_neurons = size(population_rates, 1);
+% 结果行数：每个神经元一行
+results = cell(n_neurons, 20);
+col_names = {'neuron', ...
+    'p_platform', 'F_platform', 'R2_platform', ...
+    'p_order', 'F_order', 'R2_order', ...
+    'p_interaction', 'F_interaction', 'R2_interaction', ...
+    'minN', ...
+    'count_A1', 'count_A2', 'count_A3', ...
+    'count_B1', 'count_B2', 'count_B3', ...
+    'count_C1', 'count_C2', 'count_C3'};
+
+% 3. 遍历每个神经元
+for i = 1:n_neurons
+    neuronName = population_rates{i,1};
+    neuro_data = population_rates{i,2};   % N×4 cell: {rate, platform_type, j, ratio}
+    
+    % 提取所有数据：rate, platform (1/2/3), order (1/2/3)
+    n_rows = size(neuro_data,1);
+    if n_rows == 0
+        % 无数据，填充NaN
+        row_out = cell(1,20);
+        row_out{1} = neuronName;
+        row_out(2:end) = {NaN};
+        results(i,:) = row_out;
+        continue;
+    end
+    
+    rates = zeros(n_rows,1);
+    platform = zeros(n_rows,1);
+    order = zeros(n_rows,1);
+    for k = 1:n_rows
+        rates(k) = neuro_data{k,1};
+        platform(k) = neuro_data{k,2};
+        order(k) = neuro_data{k,3};
+    end
+    
+    % 统计9个组合的样本量
+    counts = zeros(3,3);  % 行: platform 1~3, 列: order 1~3
+    for p = 1:3
+        for o = 1:3
+            counts(p,o) = sum(platform == p & order == o);
+        end
+    end
+    minN = min(counts(:));
+    
+    % 检查是否有足够数据做 two-way ANOVA（至少两个水平有观测，且自由度足够）
+    % 简单要求：每个主效应至少两个水平有数据，且交互作用自由度非零
+    valid_platform = sum(sum(counts,2) > 0) >= 2;
+    valid_order = sum(sum(counts,1) > 0) >= 2;
+    if valid_platform && valid_order && (nnz(counts) >= 3)   % 至少3个非空组合
+        % 执行 two-way ANOVA
+        % 将 platform 和 order 转换为 categorical
+        platform_cat = categorical(platform);
+        order_cat = categorical(order);
+        % 使用 anovan（支持不平衡设计）
+        [p, tbl, stats] = anovan(rates, {platform_cat, order_cat}, ...
+            'model', 'full', 'varnames', {'Platform','Order'}, 'display', 'off');
+        
+        % 提取主效应和交互效应的 p, F, R2
+        % tbl 行顺序：Platform, Order, Platform*Order, Error
+        p_platform = p(1);
+        p_order = p(2);
+        p_inter = p(3);
+        
+        % F值
+        F_platform = tbl{2,6};
+        F_order = tbl{3,6};
+        F_inter = tbl{4,6};
+        
+        % R2 计算：SS_effect / SS_total
+        SS_total = sum((rates - mean(rates)).^2);
+        if SS_total > 0
+            SS_platform = tbl{2,2};
+            SS_order = tbl{3,2};
+            SS_inter = tbl{4,2};
+            R2_platform = SS_platform / SS_total;
+            R2_order = SS_order / SS_total;
+            R2_inter = SS_inter / SS_total;
+        else
+            R2_platform = NaN; R2_order = NaN; R2_inter = NaN;
+        end
+    else
+        % 数据不足，输出 NaN
+        p_platform = NaN; F_platform = NaN; R2_platform = NaN;
+        p_order = NaN; F_order = NaN; R2_order = NaN;
+        p_inter = NaN; F_inter = NaN; R2_inter = NaN;
+    end
+    
+    % 填充结果行
+    row_out = {neuronName, ...
+        p_platform, F_platform, R2_platform, ...
+        p_order, F_order, R2_order, ...
+        p_inter, F_inter, R2_inter, ...
+        minN, ...
+        counts(1,1), counts(1,2), counts(1,3), ...
+        counts(2,1), counts(2,2), counts(2,3), ...
+        counts(3,1), counts(3,2), counts(3,3)};
+    results(i,:) = row_out;
+end
+
+% 4. 转换为表格并保存
+resultTable = cell2table(results, 'VariableNames', col_names);
+[~, name, ~] = fileparts(inputFile);
+save(fullfile('E:\QF temp\', [name '_twoway.mat']), 'resultTable');
